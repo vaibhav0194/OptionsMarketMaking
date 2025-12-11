@@ -1,0 +1,112 @@
+Key Features and Implementation Details
+1. Market Condition Handling
+The engine responds to three distinct market regimes:
+
+Normal Conditions:
+
+Uses ATM straddles when IV rank >70%
+
+Defaults to OTM strangles otherwise
+
+Example: For BTC at $60,000 with IV 80% and 21 DTE:
+
+python
+atm_strike = round(60000 / 500) * 500 = 60000
+otm_distance = 0.1 * 0.8 * 60000 * sqrt(21/365) ≈ 3600
+strangle = (63600, 56400)
+
+Extreme Moves (>10% daily change):
+
+Switches to delta-based strikes (default 15Δ)
+
+Adjusts delta target based on severity:
+
+10Δ for moves >15%
+
+12Δ during high-impact events
+
+Example: ETH at $3,000 with 120% IV after 12% move:
+
+python
+call_strike = calculate 15-delta call ≈ 3700
+put_strike = calculate 15-delta put ≈ 2500
+High IV Rank Regimes:
+
+Prefers ATM straddles to maximize premium collection
+
+Only when IV rank >70% and strategy is 'straddle'
+
+2. Delta Strike Calculation
+The core of the delta-based strike selection uses a modified Black-Scholes inversion:
+
+python
+def _calculate_delta_strike(self, asset, spot, iv, dte, target_delta, is_call, funding_rate):
+    t = dte / 365
+    d1 = norm.ppf(target_delta) if is_call else norm.ppf(1 - target_delta)
+    
+    # Crypto adjustments
+    d1 += 0.05 * funding_rate * np.sqrt(t)  # Funding rate impact
+    if iv > 1.0: d1 *= 1.05  # Vol smile adjustment
+    
+    K = spot * np.exp(-d1 * iv * np.sqrt(t) + (iv**2 / 2) * t)
+    return self._round_to_strike_interval(asset, K)
+Key adjustments for crypto markets:
+
+Funding Rate Impact: Accounts for cost of carry in perpetual futures hedging
+
+Volatility Smile: Adjusts for steeper skews in crypto options
+
+Numerical Stability: Fallback mechanisms for extreme inputs
+
+3. Liquidity Validation
+The engine includes robust liquidity checks:
+
+python
+def validate_liquidity(self, asset, call_strike, put_strike, order_book):
+    params = self.asset_params[asset]
+    
+    # Spread check
+    call_spread = (ask - bid) / mid
+    if call_spread > params['max_spread']: return False
+    
+    # Open interest check
+    if order_book['call_oi'] < params['min_oi']: return False
+    
+    # Depth check
+    if order_book['call_depth'] < 2: return False  # min 2 BTC
+    
+    return True
+Asset-specific thresholds:
+
+BTC: Max 2% spread, $1M OI
+
+ETH: Max 2.5% spread, $500k OI
+
+SOL: Max 3% spread, $250k OI
+
+4. Practical Usage Example
+python
+# Initialize selector
+selector = StrikeSelector()
+
+# Market conditions for BTC
+btc_market = MarketConditions(
+    spot=62000,
+    iv=0.85,  # 85%
+    dte=14,
+    iv_rank=0.75,  # 75th percentile
+    daily_move_pct=0.0,
+    funding_rate=0.0001,
+    strategy='straddle'
+)
+
+# Get strikes
+call_strike, put_strike = selector.get_strikes('BTC', btc_market)
+print(f"Selected strikes: Call {call_strike}, Put {put_strike}")
+
+# During a 12% move with high IV
+btc_market.daily_move_pct = 0.12
+btc_market.iv = 1.20  # 120%
+call_strike, put_strike = selector.get_strikes('BTC', btc_market)
+print(f"Delta-based strikes during volatility: Call {call_strike}, Put {put_strike}")
+This implementation provides a production-ready strike selection engine that handles all major crypto assets while adapting to changing market conditions and maintaining strict liquidity requirements.

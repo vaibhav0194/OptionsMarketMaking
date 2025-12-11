@@ -1,0 +1,109 @@
+Key Components and Implementation Details
+1. Hybrid Delta Calculation System
+The framework combines traditional BSM delta with machine learning predictions:
+
+python
+def _calculate_bsm_delta(self, market: MarketState) -> float:
+    # Standard BSM calculation
+    d1 = (np.log(S/K) + (r - q + iv**2/2)*T) / (iv*np.sqrt(T))
+    delta = norm.cdf(d1)
+    
+    # Crypto adjustments
+    delta += self.config['funding_rate_alpha'] * market.funding_rate * np.sqrt(T)
+    if self._is_weekend(): delta *= 1.1
+    return delta
+
+def _predict_lstm_delta(self, market: MarketState) -> float:
+    # LSTM uses 5 key features:
+    # 1. Spot price 2. Implied vol 3. Funding rate 
+    # 4. Order book imbalance 5. Gamma
+    features = np.array([market.spot, market.iv, ...])
+    return self.lstm_model.predict(features)
+
+def _blend_deltas(self, bsm, lstm, market):
+    weight = self.config['lstm_weights']
+    # Adjust weight based on volatility regime
+    if self.volatility_regime == 'high': weight = min(0.5, weight*1.5)
+    return (1-weight)*bsm + weight*lstm
+2. Dynamic Hedging Thresholds
+The system automatically adjusts hedge triggers based on market conditions:
+
+python
+def _get_dynamic_threshold(self, market: MarketState) -> float:
+    base = self.config['normal_hedge_threshold']
+    
+    # Widen bands for high gamma
+    if market.gamma > self.config['gamma_threshold']: base *= 1.5
+        
+    # Weekend adjustments
+    if self._is_weekend(): base *= self.config['weekend_band_multiplier']
+        
+    # Emergency override
+    if self.volatility_regime == 'high': base = min(base, 0.08)
+        
+    return base
+3. Tiered Execution Logic
+The hedging system uses different execution methods based on order size:
+
+Size Range	Method	Key Features
+<2 BTC	Immediate FOK	Fill-or-kill with price limits
+2-5 BTC	Micro-TWAP	15ms slicing with price improvement
+>5 BTC	Hybrid VWAP+Dark	Combines exchange and OTC liquidity
+python
+def _execute_hedge(self, size: float, market: MarketState) -> Dict:
+    abs_size = abs(size)
+    side = 'sell' if size > 0 else 'buy'
+    
+    if abs_size <= 2.0:
+        return self._execute_immediate_hedge(side, abs_size, market)
+    elif abs_size <= 5.0:
+        return self._execute_micro_twap(side, abs_size, market)
+    else:
+        return self._execute_hybrid_hedge(side, abs_size, market)
+4. GARCH Volatility Forecasting
+The system includes a sophisticated volatility prediction module:
+
+python
+class GARCHVolatilityForecaster:
+    def forecast_volatility(self, horizon: int = 3) -> float:
+        forecast = self.model.forecast(horizon=horizon)
+        return np.sqrt(forecast.variance.iloc[-1, -1] * 365)  # Annualized
+    
+    def calculate_iv_rv_spread(self, iv: float, rv_window: int = 7) -> float:
+        returns = self._get_recent_returns(rv_window)
+        rv = np.std(returns) * np.sqrt(365)  # Annualized
+        return iv - rv  # Positive when options are expensive
+5. Comprehensive Risk Management
+The risk system provides multiple layers of protection:
+
+python
+class RiskManager:
+    def validate_trade(self, asset: str, size: float, price: float) -> bool:
+        # Position sizing check
+        if not self._check_position_size(asset, size): return False
+            
+        # Liquidity check
+        if not self.liquidity_checker.validate(asset, size, price): return False
+            
+        # Drawdown check
+        if self.drawdown_monitor.breached_limits(): return False
+            
+        return True
+6. Crypto-Specific Adaptations
+The system includes special handling for crypto market quirks:
+
+Funding Rate Adjustments:
+
+python
+delta += funding_rate_alpha * market.funding_rate * np.sqrt(T)
+Weekend Mode:
+
+python
+if self._is_weekend():
+    threshold *= weekend_band_multiplier
+    size *= (1 - weekend_size_reduction)
+Emergency Protocols:
+
+python
+if abs(composite_delta) > emergency_threshold:
+    pause_new_hedges(emergency_pause_duration)
